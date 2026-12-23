@@ -8,24 +8,29 @@ const read = file => readFileSync(new URL(file, root), 'utf8');
 const manifest = JSON.parse(read('ghost.json'));
 
 const mp3 = Buffer.from('ID3abcdefghijk');
-function harness(reply) {
+function harness(reply, options = {}) {
   let handler,result;
-  const calls=[], files=[];
+  const calls=[], files=[], deposits=[], results=[];
   const cindy = {
     onHostMessage(fn) { handler=fn; },
     async send(m) {
-      if(m.type==='tool-result') {result=m.result;return}
-      if(m.kind==='deposit_media') return {ok:true,hash:'b'.repeat(64),url:'cindy-media://example.test'};
+      if(m.type==='tool-result') {result=m.result;results.push(result);return}
+      if(m.kind==='deposit_media') {
+        deposits.push(m);
+        if (options.deposit) return options.deposit(m);
+        return {ok:true,hash:'b'.repeat(64),url:'cindy-media://example.test'};
+      }
       calls.push(m);
       return reply ? reply(m) : {ok:true,status:200,encoding:'base64',body:mp3.toString('base64')};
     },
     async fs(w) {
       files.push(w);
+      if (options.write) return options.write(w);
       return {ok:true,path:w.path,bytes:Buffer.from(w.content,w.encoding).length};
     }
   };
-  vm.runInNewContext(read('main.js'),{cindy,atob,btoa});
-  return {calls,files,async run(args,tool='text_to_speech') {
+  vm.runInNewContext(read('main.js'),{cindy,atob,btoa,setTimeout,clearTimeout,Date,...options.clock});
+  return {calls,files,deposits,results,async run(args,tool='text_to_speech') {
     await handler({type:'tool-call',callId:'abc',tool,args});
     return result;
   }};
@@ -141,4 +146,136 @@ test('denied transcription stays a structured refusal',async()=>{
   assert.equal(result.autoRetry,false);
   assert.equal(h.calls.length,1);
   assert.equal(h.files.length,0);
+});
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const never = () => new Promise(() => {});
+
+// Only the sandbox uses this clock. Count outstanding timers even on failures.
+function fakeClock() {
+  let now = 1000;
+  const timers = new Map();
+  return {
+    clock: {
+      Date: {now: () => now},
+      setTimeout(fn, ms) { timers.set(fn, now + ms); return fn; },
+      clearTimeout(fn) { timers.delete(fn); }
+    },
+    async tick(ms) {
+      await flush();
+      now += ms;
+      for (const [fn, due] of timers) {
+        if (due <= now) { timers.delete(fn); fn(); }
+      }
+      await flush();
+    },
+    pending: () => timers.size
+  };
+}
+
+for (const tool of ['text_to_speech','transcribe_audio']) {
+  test(tool + ' stops waiting at 75 s, ignoring any late host reply', async () => {
+    const time = fakeClock();
+    const late = Promise.withResolvers();
+    const h = harness(() => late.promise, time);
+    const run = h.run(tool === 'text_to_speech' ? {text:'Hello'} :
+      {model:'example/transcribe', audioHash:'a'.repeat(64)}, tool);
+    await time.tick(74999);
+    assert.equal(time.pending(), 1);
+    assert.equal(h.results.length, 0);
+    await time.tick(1);
+    assert.equal(h.results.length, 1);
+    const r = await run;
+    assert.equal(r.errorCode, 'GATEWAY_TIMEOUT');
+    assert.equal(r.autoRetry, false);
+    assert.equal(r.stage, 'media_request');
+    assert.equal(r.elapsedMs, 75000);
+    assert.match(r.message, /charg/i);
+    late.resolve({ok:true,status:200,encoding:'base64',body:mp3.toString('base64')});
+    await flush();
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.results.length, 1);
+    assert.equal(h.deposits.length + h.files.length + time.pending(), 0);
+  });
+}
+
+test('deposit timeout is a warning and still saves the original bytes once', async () => {
+  const time = fakeClock();
+  const h = harness(undefined, {...time,deposit:never});
+  const run = h.run({text:'hi',save_deposit:{token:'once'}});
+  await time.tick(19999);
+  assert.equal(h.files.length,0);
+  await time.tick(1);
+  assert.equal(h.results.length,1);
+  const r = await run;
+  assert.equal(r.ok,true);
+  assert.match(r.depositError,/deposit_media.*20000/);
+  assert.equal(h.files[0].token,'once');
+  assert.deepEqual(Buffer.from(h.files[0].content,'base64'),mp3);
+  assert.deepEqual([h.calls.length,h.deposits.length,h.files.length,time.pending()],[1,1,1,0]);
+});
+
+test('write timeout keeps the managed audio reference and does not retry',async()=>{
+  const time = fakeClock();
+  const late = Promise.withResolvers();
+  const h = harness(undefined,{...time,write:()=>late.promise});
+  const run = h.run({text:'hi'});
+  await time.tick(19999);
+  assert.equal(h.results.length,0);
+  await time.tick(1);
+  assert.equal(h.results.length,1);
+  const r = await run;
+  assert.equal(r.errorCode,'WRITE_UNKNOWN');
+  assert.equal(r.stage,'fs_write');
+  assert.equal(r.elapsedMs,20000);
+  assert.equal(r.autoRetry,false);
+  assert.equal(r.audioHash,'b'.repeat(64));
+  late.reject(new Error('late rejection'));
+  await flush();
+  assert.deepEqual([h.calls.length,h.files.length,h.results.length,time.pending()],[1,1,1,0]);
+});
+
+test('each step gets its own timer even if two consecutive steps time out',async()=>{
+  const time = fakeClock();
+  const h = harness(undefined,{...time,deposit:never,write:never});
+  const run = h.run({text:'hi'});
+  await time.tick(20000);
+  assert.equal(h.files.length,1);
+  assert.equal(h.results.length,0);
+  await time.tick(20000);
+  assert.equal(h.results.length,1);
+  const r = await run;
+  assert.equal(r.stage,'fs_write');
+  assert.match(r.depositError,/deposit_media/);
+  assert.equal(r.elapsedMs,20000);
+  assert.equal(time.pending(),0);
+});
+
+test('all timers clear on early resolution, denial, and rejection',async()=>{
+  const reject = () => Promise.reject(new Error('offline'));
+  for (const [reply,options] of [[undefined,{}],[reject,{}],[()=>({ok:false,errorCode:'PERMISSION_DENIED'}),{}],
+    [undefined,{deposit:reject}],[undefined,{write:reject}]]) {
+    const time = fakeClock();
+    const h = harness(reply,{...time,...options});
+    await h.run({text:'test'});
+    assert.equal(time.pending(),0);
+    assert.equal(h.calls.length,1);
+  }
+});
+
+test('format precedence and unverified Flash listing',async()=>{
+  const h = harness();
+  const catalog = await h.run({},'list_audio_models');
+  const flash = 'qwen/qwen-audio-3.1-tts-flash';
+  assert(catalog.speech.some(s=>s.model===flash));
+  assert(!catalog.verified.some(s=>s.model===flash));
+  for(const [args,expected] of [[{},'wav'],[{filename:'take'},'wav'],[{model:flash},'wav'],
+    [{model:'elevenlabs/eleven_v3'},'mp3'],[{model:'elevenlabs/eleven_multilingual_v2'},'mp3'],
+    [{format:'mp3'},'mp3'],[{filename:'take.mp3'},'mp3'],[{model:'elevenlabs/eleven_v3',filename:'take.wav'},'wav']]){
+    const r=await h.run({text:'test',...args});
+    assert.equal(r.ok,true);
+    assert.equal(h.calls.at(-1).body.response_format,expected);
+    assert.equal(r.requestedFormat,expected);
+    assert.equal(r.format,'mp3');
+  }
 });

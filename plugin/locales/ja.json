@@ -19,13 +19,13 @@
           "description": "音声 ID。既定は一覧の先頭。"
         },
         "/properties/format": {
-          "description": "希望形式。拡張子は実際の音声形式に合わせます。"
+          "description": "拡張子の指定がない場合、Qwen は WAV、ElevenLabs は MP3 が既定です。出力拡張子は実際の音声形式に合わせます。"
         },
         "/properties/filename": {
           "description": "新しいファイル名。対応する拡張子は省略可能。"
         },
         "/properties/speed": {
-          "description": "Qwen は 0.5～2、Multilingual v2 は 0.7～1.2。v3 では省略してください。"
+          "description": "Qwen Plus は 0.5～2、Multilingual v2 は 0.7～1.2。Flash と v3 では省略してください。"
         },
         "/properties/style": {
           "description": "Eleven v3 の演技指示タグ。"

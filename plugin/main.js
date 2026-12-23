@@ -1,16 +1,19 @@
 'use strict';
 
 const QWEN = 'qwen/qwen-audio-3.1-tts-plus';
+const FLASH = 'qwen/qwen-audio-3.1-tts-flash';
+const qwenVoices = ['longanlingxin_v3.1','xunanchuan_v3.1','longanhuan_v3.1','longanfengyue_v3.1'];
 const V3 = 'elevenlabs/eleven_v3';
 const V2 = 'elevenlabs/eleven_multilingual_v2';
 const eleven = ['OZ0L6eISlOejga3XjDFt', 'gOupLcAkjEnguROwi4oS', '6WwXjDDEMyNmFG95zycZ', 'dvbL7qkNGZY1IqPGZAjM'];
 const catalog = {
-  provider: 'xd', snapshot: '2026-12-15', live: false,
+  provider: 'xd', snapshot: '2026-12-23', live: false,
   note: 'Host checks access per request. First voice is default. Reference voices are not all verified.',
   speech: [
-    {model: QWEN, voices: ['longanlingxin_v3.1','xunanchuan_v3.1','longanhuan_v3.1','longanfengyue_v3.1'], speed: [0.5,2]},
-    {model: V3, voices: eleven, cues: ['excited','whispers','laughs']},
-    {model: V2, voices: eleven, speed: [0.7,1.2]}
+    {model: QWEN, voices: qwenVoices, defaultFormat: 'wav', speed: [0.5,2]},
+    {model: FLASH, voices: qwenVoices, defaultFormat: 'wav'},
+    {model: V3, voices: eleven, defaultFormat: 'mp3', cues: ['excited','whispers','laughs']},
+    {model: V2, voices: eleven, defaultFormat: 'mp3', speed: [0.7,1.2]}
   ],
   formats: ['mp3','wav'], maxText: 1200, verified: [
     {model:QWEN, voice:'longanlingxin_v3.1', format:'wav', sampleRate:24000},
@@ -24,12 +27,40 @@ const fail = (errorCode, message, data={}) => ({ok:false, errorCode, message, ..
 const invalid = field => fail('INVALID_INPUT', 'Invalid or unsupported ' + field);
 const parse = value => { try { return JSON.parse(value); } catch { return value; } };
 
+// This bounds the plugin's wait only. The host may still finish or charge later.
+const limits = {media_request: 75000, deposit_media: 20000, fs_write: 20000};
+class StageTimeout extends Error {
+  constructor(stage, elapsedMs) {
+    super(stage + ' timed out after ' + elapsedMs + ' ms');
+    this.stage = stage;
+    this.elapsedMs = elapsedMs;
+  }
+}
+
+async function bounded(stage, start) {
+  const began = Date.now();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new StageTimeout(stage, Date.now() - began)), limits[stage]);
+  });
+  try {
+    return await Promise.race([start(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function request(operation, model, body, audioHash) {
   let r;
   try {
-    r = await cindy.send({type:'cindy-request', kind:'media_request', operation, model, body,
-      ...(audioHash ? {audioHash} : {})});
-  } catch {
+    r = await bounded('media_request', () => cindy.send({type:'cindy-request', kind:'media_request', operation, model, body,
+      ...(audioHash ? {audioHash} : {})}));
+  } catch (error) {
+    if (error instanceof StageTimeout) {
+      return fail('GATEWAY_TIMEOUT',
+        'Charge status unknown. Do not retry automatically. Check usage and get user confirmation before retrying or switching models.',
+        {stage:error.stage, elapsedMs:error.elapsedMs, operation, model});
+    }
     return fail('OUTCOME_UNKNOWN','No host receipt. Do not resubmit.');
   }
   if (!r?.ok) return fail(r?.errorCode || 'OUTCOME_UNKNOWN', r?.message || 'Missing host receipt');
@@ -104,7 +135,7 @@ async function speech(a,callId) {
   if (typeof name !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,95}(?:\.(mp3|wav))?$/.test(name) ||
       /^(con|aux|prn|nul|com\d|lpt\d)(\.|$)/i.test(name)) return invalid('filename');
   const ext = name.split('.')[1];
-  const format = a.format === undefined ? ext || 'mp3' : a.format;
+  const format = a.format === undefined ? ext || spec.defaultFormat : a.format;
   if (!catalog.formats.includes(format) || (ext && ext !== format)) return invalid('format');
   const body = {input:(style ? '['+style+'] ' : '')+text.trim(), voice, response_format:format};
   if (speed !== undefined) body.speed = speed;
@@ -117,17 +148,28 @@ async function speech(a,callId) {
   const result = {model,voice,...info,requestedFormat:format,contentType:r.contentType,status:r.status};
   if (deposit) {
     try {
-      const d = await cindy.send({type:'cindy-request',kind:'deposit_media',data:audio.body,label:path,callId});
+      const d = await bounded('deposit_media', () => cindy.send({
+        type:'cindy-request', kind:'deposit_media', data:audio.body, label:path, callId
+      }));
       if (d.ok) Object.assign(result,{url:d.url,audioHash:d.hash});
       else result.depositError = d.message;
-    } catch { result.depositError = 'Media receipt unavailable'; }
+    } catch (error) {
+      result.depositError = error instanceof StageTimeout ? error.message : 'Media receipt unavailable';
+    }
   }
   const target = save ? {root:'save',token:save.token} : {root:'workdir',callId};
   try {
-    const w = await cindy.fs({...target,op:'write',path,encoding:'base64',content:audio.body});
+    const w = await bounded('fs_write', () => cindy.fs({
+      ...target, op:'write', path, encoding:'base64', content:audio.body
+    }));
     if (!w.ok || !w.path || w.bytes !== info.bytes) return fail('WRITE_FAILED',w.message || 'Invalid write receipt',result);
     return {ok:true,...result,root:target.root,path:w.path,directory:save?.dir_name};
-  } catch { return fail('WRITE_UNKNOWN','Check output before any further action',result); }
+  } catch (error) {
+    return fail('WRITE_UNKNOWN','Audio generated. Check the destination before any further action. Do not regenerate.', {
+      ...result, stage:'fs_write', root:target.root, requestedPath:path,
+      ...(error instanceof StageTimeout ? {elapsedMs:error.elapsedMs} : {})
+    });
+  }
 }
 
 cindy.onHostMessage(async msg => {

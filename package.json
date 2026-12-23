@@ -1,6 +1,6 @@
 {
   "name": "ai-voice-studio-cindy-plugin",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "scripts": {
     "test": "node --test test/audio.test.mjs"

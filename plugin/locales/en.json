@@ -19,13 +19,13 @@
           "description": "Voice ID, defaults to first listed."
         },
         "/properties/format": {
-          "description": "Requested format. Extension follows actual bytes."
+          "description": "Defaults to WAV for Qwen and MP3 for ElevenLabs unless a file extension is given. The output extension follows the returned audio."
         },
         "/properties/filename": {
           "description": "New basename with optional audio extension."
         },
         "/properties/speed": {
-          "description": "Qwen 0.5–2, Multilingual v2 0.7–1.2. Omit for v3."
+          "description": "Qwen Plus 0.5–2, Multilingual v2 0.7–1.2. Omit for Flash and v3."
         },
         "/properties/style": {
           "description": "Eleven v3 inline cue."

@@ -2,8 +2,8 @@
   "schemaVersion": 3,
   "minCindyVersion": "0.1.180",
   "id": "ai-voice-studio-cindy-plugin",
-  "version": "1.0.2",
-  "releaseNotes": "首次社区发布。支持文字转语音、查看参考音色和导出 MP3 或 WAV。账号启用转写模型后可转写已授权音频。",
+  "version": "1.0.3",
+  "releaseNotes": "语音合成与转写增加 75 秒等待上限，超时提示扣费状态未知，不自动重试。媒体寄存及写盘各限时 20 秒，寄存超时仍继续保存文件。千问默认请求 WAV，ElevenLabs 默认 MP3，显式格式及文件扩展名仍优先。新增千问 3.1 TTS Flash 候选，尚未实测。",
   "kind": "chip",
   "entry": "main.js",
   "launch": "on-demand",
@@ -48,6 +48,7 @@
             "description": "Exact TTS ID, defaults to Qwen.",
             "enum": [
               "qwen/qwen-audio-3.1-tts-plus",
+              "qwen/qwen-audio-3.1-tts-flash",
               "elevenlabs/eleven_v3",
               "elevenlabs/eleven_multilingual_v2"
             ]
@@ -58,7 +59,7 @@
           },
           "format": {
             "type": "string",
-            "description": "Requested format. Extension follows actual bytes.",
+            "description": "Defaults to WAV for Qwen and MP3 for ElevenLabs unless a file extension is given. The output extension follows the returned audio.",
             "enum": [
               "mp3",
               "wav"
@@ -70,7 +71,7 @@
           },
           "speed": {
             "type": "number",
-            "description": "Qwen 0.5–2, Multilingual v2 0.7–1.2. Omit for v3."
+            "description": "Qwen Plus 0.5–2, Multilingual v2 0.7–1.2. Omit for Flash and v3."
           },
           "style": {
             "type": "string",

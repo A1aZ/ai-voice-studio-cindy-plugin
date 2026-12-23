@@ -19,13 +19,13 @@
           "description": "음성 ID. 기본값은 목록의 첫 번째 항목입니다."
         },
         "/properties/format": {
-          "description": "요청 형식. 실제 음성 형식에 따라 확장자가 결정됩니다."
+          "description": "확장자가 없으면 Qwen은 WAV, ElevenLabs는 MP3를 기본으로 요청합니다. 출력 확장자는 실제 음성 형식에 따릅니다."
         },
         "/properties/filename": {
           "description": "새 파일 이름. 해당 확장자는 생략할 수 있습니다."
         },
         "/properties/speed": {
-          "description": "Qwen은 0.5~2, Multilingual v2는 0.7~1.2입니다. v3에서는 생략하세요."
+          "description": "Qwen Plus는 0.5~2, Multilingual v2는 0.7~1.2입니다. Flash와 v3에서는 생략하세요."
         },
         "/properties/style": {
           "description": "Eleven v3 연기 지시 태그."
